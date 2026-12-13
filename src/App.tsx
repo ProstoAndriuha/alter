@@ -2647,9 +2647,9 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
   }).sort((a, b) => a.rank - b.rank || a.recent - b.recent) : [
     { id: "switch", label: "Switch chat", hint: IS_MAC ? "⌘P" : "Ctrl+P", section: "Actions", run: () => showCommands(true) },
     ...(active && view === "chat" ? [{ id: "find", label: "Find in chat", hint: IS_MAC ? "⌘F" : "Ctrl+F", section: "Actions", run: () => setFinding(true) }] : []),
-    { id: "new", label: "New chat", hint: "⌘N", section: "Actions", run: () => openChat(null) },
+    { id: "new", label: "New chat", hint: IS_MAC ? "⌘N" : "Ctrl+N", section: "Actions", run: () => openChat(null) },
     { id: "settings", label: "Open settings", section: "Actions", run: () => openSettings() },
-    { id: "sidebar", label: view === "settings" ? "Back to workspace" : hideSidebar ? "Show sidebar" : "Hide sidebar", hint: "⌘\\", section: "Actions", run: toggleSidebar },
+    { id: "sidebar", label: view === "settings" ? "Back to workspace" : hideSidebar ? "Show sidebar" : "Hide sidebar", hint: IS_MAC ? "⌘\\" : "Ctrl+\\", section: "Actions", run: toggleSidebar },
     ...(settings.frappeTools ? [{ id: "extension", label: "Browser extension", section: "Actions", run: () => openSettings("extension") }] : []),
     { id: "routines", label: "Open routines", section: "Actions", run: () => openSettings("routines") },
     { id: "skills", label: "Open skills", section: "Actions", run: () => openSettings("skills") },
