@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createInterface } from "node:readline";
+import { existsSync, copyFileSync, readFileSync, writeFileSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const entry = fileURLToPath(new URL("../skills/alter-bridge/bridge.mjs", import.meta.url));
+function setup(t) {
+  const dir = mkdtempSync(join(tmpdir(), "bridge-test-"));
+  const env = { ...process.env, CODEX_THREAD_ID: "", HOME: dir, USERPROFILE: dir };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  function client(role, ...args) {
+    const child = spawn(process.execPath, [entry, role, ...args], { env });
+    t.after(() => child.stdin.end());
+    const input = createInterface({ input: child.stdout });
+    const waiting = new Map();
+    let id = 0;
+    input.on("line", line => {
+      const response = JSON.parse(line);
+      waiting.get(response.id)(response);
+      waiting.delete(response.id);
+    });
+    function rpc(method, params) {
+      return new Promise(resolve => {
+        waiting.set(++id, resolve);
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    }
+    const call = async (name, args) => {
+      const { result } = await rpc("tools/call", { name, arguments: args });
+      if (result.isError) throw new Error(result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    return { rpc, call, send: args => call("bridge_send", args), read: args => call("bridge_read", args) };
+  }
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, [entry, ...args], { env, encoding: "utf8" }));
+  return { client, cli, dir, env };
+}
+
+test("MCP negotiation and two-way messaging across clients", { timeout: 8000 }, async t => {
+  const { client } = setup(t);
+  const a = client("codex"), b = client("claude");
+  assert.equal((await a.rpc("initialize", { protocolVersion: "2025-06-18" })).result.serverInfo.name, "alter-bridge");
+  assert.equal((await b.rpc("tools/list")).result.tools.length, 3);
+  const room = "test-room";
+  const pending = b.read({ room, waitSeconds: 3 });
+  await a.send({ room, text: "Discuss ✓\nline two" });
+  assert.equal((await pending).messages[0].text, "Discuss ✓\nline two");
+  assert.deepEqual((await a.read({ room })).messages, []);
+  assert.deepEqual((await b.read({ room, after: 1 })).messages, []);
+  assert.deepEqual((await b.read({ room: "other" })).messages, []);
+  await b.send({ room, text: "Done" });
+  assert.equal((await a.read({ room })).messages[0].text, "Done");
+});
+
+test("bound rooms, input limits and empty waits", { timeout: 8000 }, async t => {
+  const { client } = setup(t);
+  const a = client("codex", "room");
+  const b = client("claude", "room");
+  assert.equal((await b.rpc("tools/list")).result.tools.length, 2);
+  await assert.rejects(b.call("bridge_contact", { chat: "Example", text: "hello" }), /bound room/);
+  await assert.rejects(client("codex").call("bridge_contact", { chat: " ", text: "hello" }), /exact chat/);
+  await assert.rejects(a.send({ room: "other", text: "wrong" }));
+  await assert.rejects(a.send({ text: " " }));
+  await assert.rejects(a.send({ text: "x".repeat(8001) }));
+  await assert.rejects(a.read({ waitSeconds: 26 }));
+  await assert.rejects(a.read({ after: -1 }));
+  await assert.rejects(client("codex").read({ room: "../wrong" }));
+  assert.deepEqual((await b.read({ waitSeconds: 1 })).messages, []);
+  await a.send({ text: "hello" });
+  assert.equal((await b.read({})).messages[0].text, "hello");
+});
+
+test("concurrent sends, paging, restarts, CLI and expiry", { timeout: 8000 }, async t => {
+  const { client, cli, dir } = setup(t);
+  const room = "case1";
+  const a = client("codex"), b = client("codex");
+  const sent = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).send({ room, text: String(i) })));
+  assert.equal(new Set(sent.map(x => x.seq)).size, 8);
+  const batch = cli("claude", room, "read");
+  assert.equal(batch.nextAfter, 4);
+  assert.equal(cli("claude", room, "read", "4").nextAfter, 8);
+  cli("claude", room, "send", "ack");
+  assert.equal((await a.read({ room })).messages[0].text, "ack");
+  cli("claude", room, "send", "Expired");
+  utimesSync(join(dir, ".alter-bridge", "case1.claude.2.json"), 1, 1);
+  assert.deepEqual(cli("codex", room, "read").messages, []);
+});
+
+import { notify, selectClaude } from "../skills/alter-bridge/notify.mjs";
+
+test("Claude requires one exact active title before invoking the sender", async () => {
+  const sessions = [{ name: "Search Plan" }, { name: "Search Plan 2" }, {}];
+  assert.equal(selectClaude(sessions, " search  PLAN "), "Search Plan");
+  assert.throws(() => selectClaude(sessions, "Search"), /No live/);
+  let calls = 0;
+  await assert.rejects(notify("codex", "Search Plan", "test", async () => {
+    calls++;
+    return { stdout: JSON.stringify([...sessions, { name: "search plan" }]) };
+  }), /More than one/);
+  assert.equal(calls, 1);
+});
+
+test("Claude notification requires a matching tool call and receipt", async () => {
+  const send = (wrongTarget, error) => notify("codex", "Plan", "test", async (name, args) => {
+    assert.equal(name, "claude");
+    if (args[0] === "agents") return { stdout: '[{"name":"Plan"}]' };
+    const input = JSON.parse(args.at(-1).split("\n").at(-1));
+    assert.equal(input.to, "Plan");
+    assert.match(input.message, /room test/);
+    if (wrongTarget) input.to = "Different";
+    return { stdout: [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "SendMessage", input }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", is_error: error }] } },
+    ].map(e => JSON.stringify(e)).join("\n") };
+  });
+  assert.equal(await send(false, false), "notified");
+  assert.equal(await send(true, false), "notification unconfirmed");
+  assert.equal(await send(false, true), "notification unconfirmed");
+});
+
+test("Codex queues once by literal title even if resume fails", async () => {
+  let calls = 0;
+  const title = "Plan & review 'design'";
+  const status = await notify("claude", title, "test", async (name, args) => {
+    calls++;
+    assert.equal(name, "codex");
+    assert.deepEqual(args.slice(0, 4), ["queue", "--thread", title, "--message"]);
+    assert.match(args[4], /inbox test/);
+    assert.ok(args[4].length < 100);
+    assert.equal(args[5], "--resume");
+    return { stderr: "warning: failed to resume" };
+  });
+  assert.equal(calls, 1);
+  assert.equal(status, "queued; resume unconfirmed");
+});
+
+test("named contacts create separate reply paths without passing question text to the notifier", t => {
+  const { cli, dir, env } = setup(t);
+  const path = join(dir, "bridge.mjs");
+  copyFileSync(entry, path);
+  writeFileSync(join(dir, "notify.mjs"), `
+    export async function notify(...args) {
+      if (args.length !== 7 || args[6] !== "claude" || args[0] !== "codex" || args[1] !== "Filter plan") throw Error("unexpected arguments");
+      return "notified";
+    }`);
+  const ask = text => JSON.parse(execFileSync(process.execPath,
+    [path, "codex", "--contact", "Filter plan", text], { env, encoding: "utf8" }));
+  const first = ask("First question");
+  const second = ask("Second question");
+  assert.equal(first.status, "notified");
+  assert.notEqual(first.room, second.room);
+  assert.equal(cli("claude", first.room, "read").messages[0].text, "First question");
+  cli("claude", first.room, "send", "Response");
+  assert.equal(cli("codex", first.room, "read").messages[0].text, "Response");
+  assert.deepEqual(cli("codex", second.room, "read").messages, []);
+});
+
+for (const origin of ["codex", "claude"]) {
+  test(origin + " follow-ups and late replies notify the correct chat across restarts", t => {
+    const { dir, env } = setup(t);
+    const peer = origin === "codex" ? "claude" : "codex";
+    const path = join(dir, "bridge.mjs");
+    copyFileSync(entry, path);
+    copyFileSync(new URL("../skills/alter-bridge/inbox.mjs", import.meta.url), join(dir, "inbox.mjs"));
+    writeFileSync(join(dir, "notify.mjs"), `
+      import { openInbox } from "./inbox.mjs";
+      export async function notify(role, title, room, invoke, after, reply) {
+        if (role === "claude") {
+          const [item] = await openInbox(process.env.HOME + "/.alter-bridge", room);
+          ({ room, after, reply } = item);
+        }
+        if (after === 2) throw Error("Delivery uncertain");
+        return [role, title, room, after, reply];
+      }`);
+    const run = (...args) => JSON.parse(execFileSync(process.execPath, [path, ...args], { env }));
+    const { room, status } = run(origin, "--contact", "Review", "--reply-to", "Design", "First");
+    assert.deepEqual(status, [origin, "Review", room, 0, false]);
+    assert.equal(run(origin, room, "read").lastSent.readConfirmed, false);
+    run(peer, room, "read");
+    const pending = run(origin, room, "read");
+    assert.equal(pending.lastSent.readConfirmed, true);
+    assert.match(pending.status, /availability unknown/);
+    const route = join(dir, ".alter-bridge", room + ".route.json");
+    writeFileSync(route, JSON.stringify({ ...JSON.parse(readFileSync(route, "utf8")), at: Date.now() - 120000 }));
+    assert.deepEqual(run(peer, room, "send", "Reply").status, [peer, "Design", room, 0, true]);
+    assert.deepEqual(run(origin, room, "send", "More").status, [origin, "Review", room, 1, false]);
+    assert.equal(run(peer, room, "read", "1").messages[0].text, "More");
+    assert.deepEqual(run(peer, room, "send", "Done").status, [peer, "Design", room, 1, true]);
+    const failed = run(origin, room, "send", "Last");
+    assert.equal(failed.stored, true);
+    assert.equal(failed.status, "unconfirmed");
+    assert.equal(run(peer, room, "read", "2").messages.length, 1);
+    utimesSync(join(dir, ".alter-bridge", room + ".route.json"), 1, 1);
+    assert.match(run(origin, room, "send", "After expiry").status, /stored only/);
+  });
+}
+
+test("a waiting reader suppresses the reply alert without swallowing later replies", async t => {
+  const { dir, client, cli, env } = setup(t);
+  const path = join(dir, "bridge.mjs");
+  copyFileSync(entry, path);
+  writeFileSync(join(dir, "notify.mjs"), 'export async function notify() { throw Error("Unexpected alert"); }');
+  const room = "delivery";
+  const reader = client("claude");
+  const waiting = reader.read({ room, waitSeconds: 5 });
+  cli("claude", room, "send", "Question");
+  writeFileSync(join(dir, ".alter-bridge", room + ".route.json"),
+    JSON.stringify({ origin: "claude", at: Date.now(), replyTo: "Review", chat: "Plan" }));
+  const result = JSON.parse(execFileSync(process.execPath, [path, "codex", room, "send", "First"], { env }));
+  assert.equal(result.status, "already read");
+  assert.equal(result.notified, false);
+  assert.equal((await waiting).messages[0].text, "First");
+  await client("codex", room).send({ text: "Second" });
+  assert.deepEqual(cli("claude", room, "read", "0", "0", "--notice").messages, []);
+  assert.equal((await reader.read({ room, notice: true, after: 1 })).messages[0].text, "Second");
+  assert.equal((await reader.read({ room })).messages.length, 0);
+});
+
+test("busy Codex chats receive one compact notice per sender and destination", async t => {
+  const { dir, cli, client } = setup(t);
+  const { enqueue } = await import("../skills/alter-bridge/inbox.mjs");
+  const root = join(dir, ".alter-bridge");
+  const refs = [];
+  const add = (room, source, chat, reply = false) => {
+    cli("claude", room, "send", room);
+    return enqueue(root, chat, source, { room, after: 0, reply }, async ref => {
+      refs.push(ref);
+      return "queued";
+    });
+  };
+  await add("one", "A", "B");
+  await add("two", "A", "B", true);
+  await add("three", "C", "B");
+  await add("four", "A", "D");
+  assert.equal(refs.length, 3);
+  const codex = client("codex");
+  await assert.rejects(client("codex", "one").call("bridge_inbox", { ref: refs[0] }));
+  await assert.rejects(codex.call("bridge_inbox", { ref: "../bad" }));
+  const batch = await codex.call("bridge_inbox", { ref: refs[0] });
+  assert.deepEqual(batch.messages.map(m => [m.text, m.kind]), [["one", "request"], ["two", "reply"]]);
+  assert.deepEqual(cli("codex", "--inbox", refs[0]).messages, []);
+  await add("five", "A", "B");
+  assert.equal(refs.length, 4);
+  assert.equal(cli("codex", "--inbox", refs[3]).messages[0].text, "five");
+});
+
+test("title and ID share one wake-up even during concurrent delivery", async t => {
+  const { dir } = setup(t);
+  const { enqueue, openInbox, destination } = await import("../skills/alter-bridge/inbox.mjs");
+  const id = "00000000-1234-4000-a111-000000000001";
+  const other = "00000000-1234-4000-a111-000000000002";
+  const index = (...rows) => writeFileSync(join(dir, "session_index.jsonl"),
+    rows.map(([id, thread_name]) => JSON.stringify({ id, thread_name })).join("\n"));
+  index([id, "Old"], [id, "Plan"], [other, "Review"]);
+  assert.equal(destination("Old", dir), "Old");
+  assert.equal(destination("Plan", dir), id);
+  const refs = [];
+  const deliver = async ref => {
+    refs.push(ref);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    return "queued";
+  };
+  await Promise.all([enqueue(dir, destination("Plan", dir), "Reviewer", { room: "one" }, deliver),
+    enqueue(dir, id, "Reviewer", { room: "two" }, deliver)]);
+  assert.equal(refs.length, 1);
+  assert.equal((await openInbox(dir, refs[0])).length, 2);
+  index([id, "Plan"], [other, "Plan"]);
+  assert.equal(destination("Plan", dir), "Plan");
+});
+
+test("a failed wake-up does not strand the next request", async t => {
+  const { dir } = setup(t);
+  const { enqueue } = await import("../skills/alter-bridge/inbox.mjs");
+  await assert.rejects(enqueue(dir, "Plan", "Reviewer", {}, async () => { throw Error("failed"); }));
+  assert.equal(await enqueue(dir, "Plan", "Reviewer", {}, async () => "queued"), "queued");
+});
+
+test("Codex checks the first reply between polls without a stale queued notice", async t => {
+  const { dir, cli, env } = setup(t);
+  const path = join(dir, "bridge.mjs");
+  copyFileSync(entry, path);
+  copyFileSync(new URL("../skills/alter-bridge/inbox.mjs", import.meta.url), join(dir, "inbox.mjs"));
+  writeFileSync(join(dir, "notify.mjs"), 'export async function notify() { return "queued"; }');
+  const ask = execFileSync(process.execPath, [path, "codex", "--contact", "Review", "--reply-to", "Design", "First"], { env });
+  const { room } = JSON.parse(ask);
+  const route = join(dir, ".alter-bridge", room + ".route.json");
+  writeFileSync(route, JSON.stringify({ ...JSON.parse(readFileSync(route, "utf8")), at: Date.now() - 35000 }));
+  const sending = promisify(execFile)(process.execPath, [path, "claude", room, "send", "Review ready"], { env });
+  await sleep(14000);
+  assert.equal(cli("codex", room, "read").messages[0].text, "Review ready");
+  const result = JSON.parse((await sending).stdout);
+  assert.equal(result.status, "already read");
+  assert.equal(result.notified, false);
+  const followUp = execFileSync(process.execPath, [path, "claude", room, "send", "Another note"], { env, timeout: 9000 });
+  assert.equal(JSON.parse(followUp).status, "queued");
+});
+
+test("a surviving read receipt cannot mark a new message as read", t => {
+  const { dir, cli } = setup(t);
+  const room = "receipt-case";
+  cli("claude", room, "send", "Old");
+  cli("codex", room, "read");
+  assert.equal(existsSync(join(dir, ".alter-bridge", room + ".claude.1.json")), false);
+  assert.deepEqual(cli("codex", room, "read").messages, []);
+  assert.equal(cli("claude", room, "send", "New").seq, 2);
+  assert.deepEqual(cli("claude", room, "read").lastSent, { seq: 2, readConfirmed: false });
+  assert.equal(cli("codex", room, "read", "1").messages[0].text, "New");
+  assert.equal(cli("claude", room, "read").lastSent.readConfirmed, true);
+});
+
+for (const provider of ["codex", "claude"]) {
+  test(provider + " chats exchange requests, replies and follow-ups without reading their own messages", t => {
+    const { dir, env } = setup(t);
+    const path = join(dir, "bridge.mjs");
+    copyFileSync(entry, path);
+    copyFileSync(new URL("../skills/alter-bridge/inbox.mjs", import.meta.url), join(dir, "inbox.mjs"));
+    writeFileSync(join(dir, "notify.mjs"), `
+      export async function notify(sender, title, ref, invoke, after, reply, target) {
+        return { sender, title, ref, after, reply, target };
+      }`);
+    const run = (...args) => JSON.parse(execFileSync(process.execPath, [path, ...args], { env, stdio: "pipe" }));
+    const receive = ({ status }, title, text, kind) => {
+      assert.equal(status.sender, provider);
+      assert.equal(status.target, provider);
+      assert.equal(status.title, title);
+      const { ref, after, reply } = status;
+      if (provider === "codex") {
+        const { messages } = run(provider, "--inbox", ref);
+        assert.deepEqual(messages.map(m => [m.text, m.kind]), [[text, kind]]);
+        assert.deepEqual(run(provider, "--inbox", ref).messages, []);
+        return messages[0].room;
+      }
+      assert.equal(reply, kind === "reply");
+      const { messages } = run(provider, ref, "read", after, "0", "--notice");
+      assert.deepEqual(messages.map(m => m.text), [text]);
+      return ref;
+    };
+    const ask = (chat, target) => run(provider, "--contact", chat, "--provider", target, "--reply-to", "Design", "Question");
+    assert.throws(() => ask("Design", provider));
+    assert.throws(() => ask("Review", "unknown"));
+    const first = ask("Review", provider);
+    const sender = first.room;
+    assert.deepEqual(run(provider, sender, "read").messages, []);
+    assert.throws(() => run(provider === "codex" ? "claude" : "codex", sender, "read"));
+    const recipient = receive(first, "Review", "Question", "request");
+    assert.notEqual(sender, recipient);
+    assert.equal(run(provider, sender, "read").lastSent.readConfirmed, true);
+    for (const room of [sender, recipient]) {
+      const file = join(dir, ".alter-bridge", room + ".route.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), at: Date.now() - 120000 }));
+    }
+    const reply = run(provider, recipient, "send", "Response");
+    assert.deepEqual(run(provider, recipient, "read", "1").messages, []);
+    assert.equal(receive(reply, "Design", "Response", "reply"), sender);
+    const next = run(provider, sender, "send", "Follow-up");
+    assert.equal(next.seq, 2);
+    assert.equal(receive(next, "Review", "Follow-up", "request"), recipient);
+  });
+}
+
+test("a concurrent notice and poll consume the body once and clean up legacy reads", async t => {
+  const { dir, cli, client } = setup(t);
+  const room = "consume";
+  const prefix = join(dir, ".alter-bridge", room + ".codex.1");
+  cli("codex", room, "send", "Only once");
+  assert.ok(existsSync(prefix + ".json"));
+  const reads = await Promise.all([false, true].map(notice => client("claude").read({ room, notice })));
+  assert.deepEqual(reads.flatMap(result => result.messages.map(message => message.text)), ["Only once"]);
+  assert.equal(existsSync(prefix + ".json"), false);
+  assert.equal(readFileSync(prefix + ".read").length, 0);
+  writeFileSync(prefix + ".json", JSON.stringify({ at: Date.now(), text: "Previously read" }));
+  assert.equal(cli("codex", room, "send", "Next").seq, 2);
+  assert.equal(existsSync(prefix + ".json"), false);
+  assert.equal(cli("claude", room, "read").messages[0].text, "Next");
+});

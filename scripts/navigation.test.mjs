@@ -90,3 +90,32 @@ test("bridge rejects missing local accounts and tool-free modes", () => {
   for (const mode of ["plan", "chat"]) assert.throws(() => bridgeChats({ connections: localConnections, mode }, "review"));
   assert.throws(() => bridgeChats({ connections: localConnections.filter(c => c.id !== "cc") }, "review"));
 });
+
+test("a late bridge proposal and review wake each side only once", () => {
+  const { bridgePair, bridgeFollowUp, startBridgeRound } = load("agentBridge", { require: () => bridgeStore });
+  const settings = { connections: localConnections, mode: "ask" };
+  const chats = bridgeChats(settings, "Review the change").map(c => ({ ...c, queue: undefined }));
+  const room = chats[0].bridge.room;
+  const pair = bridgePair(chats, settings, room);
+  const round = startBridgeRound(undefined, 10);
+  assert.equal(startBridgeRound(round, 11), round);
+  assert.equal(bridgeFollowUp(pair, round, [null, null]), undefined);
+  const review = bridgeFollowUp(pair, round, [3, null]);
+  assert.equal(review.targetConvId, chats[1].id);
+  assert.equal(review.hidden, true);
+  assert.match(review.text, /after 2 /);
+  round.resumed.add(review.targetConvId);
+  assert.equal(bridgeFollowUp(pair, round, [3, null]), undefined);
+  const lead = bridgeFollowUp(pair, round, [3, 4]);
+  assert.equal(lead.targetConvId, chats[0].id);
+  assert.match(lead.text, /after 3 /);
+  round.resumed.add(lead.targetConvId);
+  assert.equal(bridgeFollowUp(pair, round, [5, 6]), undefined);
+  const queued = startBridgeRound(round, 20);
+  assert.equal(queued.since, 20);
+  assert.equal(bridgeFollowUp(pair, queued, [null, 6]).targetConvId, chats[0].id);
+  assert.equal(bridgePair(chats, { ...settings, mode: "plan" }, room), undefined);
+  assert.equal(bridgePair(chats.slice(1), settings, room), undefined);
+  assert.equal(bridgePair([{...chats[0], connectionId: "api"}, chats[1]], settings, room), undefined);
+  assert.equal(bridgePair([{...chats[0], queue: [{ text: "waiting" }]}, chats[1]], settings, room), undefined);
+});

@@ -90,6 +90,8 @@ npm run ui-harness         # example chats and settings from scripts/ui-harness/
 npm run ui-harness:mine    # your own chats and settings, API keys replaced (exported to scripts/ui-harness/data, git ignored)
 ```
 
+Run `node scripts/ui-harness/bridge.cjs` with Playwright Chromium to replay a delayed paired review. The connector files in `skills/alter-bridge` come from Alter Bridge v1.4.0. Keep the bundled modules and the extraction directory in `bridge_connector` in sync when updating.
+
 Run `node scripts/ui-harness/chat-drafts.cjs` to check chat switching, edit cancellation, queued attachments and scheduled messages.
 
 Run `node scripts/ui-harness/long-session.cjs` with `playwright-core` and WebKit installed to simulate 125 file reads, an interrupted reply and repeated provider failures. It verifies that recovery keeps the partial answer, avoids extra reads, opens the browser pane on an API browser call and shows an error after two failed retries. The test uses disposable sample data.

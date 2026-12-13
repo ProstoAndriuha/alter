@@ -87,6 +87,7 @@ fn list_dir(path: String) -> Result<Vec<String>, String> {
 }
 
 mod bridge;
+mod agent_inbox;
 mod local_cli;
 mod browser;
 mod agent_browser;
@@ -2921,14 +2922,23 @@ fn set_frappe_tools(on: bool) {
 #[tauri::command]
 fn bridge_connector() -> Result<serde_json::Value, String> {
     let command = local_cli::find("node").ok_or("Install Node.js 18 or newer to use the agent bridge.")?;
-    let script = data_dir().join("alter-bridge.mjs");
-    let body = include_bytes!("../../skills/alter-bridge/bridge.mjs");
-    if std::fs::read(&script).ok().as_deref() != Some(body) {
-        std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-        let file = tempfile::NamedTempFile::new_in(data_dir()).map_err(|e| e.to_string())?;
+    let dir = data_dir().join("alter-bridge").join("1.4.0");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let files: &[(&str, &[u8])] = &[
+        ("notify.mjs", include_bytes!("../../skills/alter-bridge/notify.mjs")),
+        ("inbox.mjs", include_bytes!("../../skills/alter-bridge/inbox.mjs")),
+        ("bridge.mjs", include_bytes!("../../skills/alter-bridge/bridge.mjs")),
+    ];
+    for &(name, body) in files {
+        let path = dir.join(name);
+        if std::fs::read(&path).ok().as_deref() == Some(body) {
+            continue;
+        }
+        let file = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
         std::fs::write(file.path(), body).map_err(|e| e.to_string())?;
-        file.persist(&script).map_err(|e| e.to_string())?;
+        file.persist(path).map_err(|e| e.to_string())?;
     }
+    let script = dir.join("bridge.mjs");
     Ok(serde_json::json!({"command":command,"script":script}))
 }
 
@@ -2962,6 +2972,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             bridge_connector,
+            agent_inbox::bridge_unread,
             peers::peers_list,
             peers::peer_send,
             read_file,

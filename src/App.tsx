@@ -1,4 +1,4 @@
-import { bridgeChats } from "./lib/agentBridge";
+import { bridgeChats, bridgePair, bridgeFollowUp, startBridgeRound, type BridgeRound } from "./lib/agentBridge";
 import { chatContext, sidebarProject, sidebarShowsFolder } from "./lib/chatProject";
 import NavigationRail from "./components/NavigationRail";
 import { sizeShortcut, subscribeSize } from "./lib/textSize";
@@ -650,6 +650,7 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
   const openSeededRef = useRef<(prompt: string, title?: string, connectionId?: string, model?: string) => void>(
     () => {}
   );
+  const bridgeRounds = useRef(new Map<string, BridgeRound>());
   const sendRef = useRef<(opts: { text: string; targetConvId: string; title?: string; hidden?: boolean; attachments?: Attachment[] }) => unknown>(() => {});
   openSeededRef.current = (prompt: string, title?: string, connectionId?: string, model_?: string) => {
     const conns = settings.connections ?? [];
@@ -1260,6 +1261,10 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
     setStreamingIds((ids) => (ids.includes(convId!) ? ids : [...ids, convId!]));
     setInflight(convId, true);
     const startedAt = Date.now();
+    const room = destination?.bridge?.room;
+    if (room && !opts?.hidden) {
+      bridgeRounds.current.set(room, startBridgeRound(bridgeRounds.current.get(room), startedAt));
+    }
     lastActivity.current[convId] = startedAt;
     let lastPhase = "";
     const progress = (step: string, count = false) => {
@@ -1274,6 +1279,7 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
     };
     setJobs((j) => ({ ...j, [convId!]: { since: j[convId!]?.since ?? startedAt } }));
     const endStream = () => {
+      if (room && (controller.signal.aborted || interruptsRef.current[convId!])) bridgeRounds.current.delete(room);
       setJobs((j) => {
         const next = { ...j };
         delete next[convId!];
@@ -1451,6 +1457,7 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
             lastTokens: r.tokens ?? c.lastTokens,
             messages: [...c.messages.slice(0, -1), ...(reply.content ? [reply] : [])],
           }));
+          if (room && r.interrupted) bridgeRounds.current.delete(room);
           if (!r.interrupted && !controller.signal.aborted && !interruptsRef.current[convId] && reply.content.trim()) opts?.onPeerReply?.(reply);
           return;
         }
@@ -1496,11 +1503,13 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
             ...(reply.content ? [reply] : []),
           ],
         }));
+        if (room && interrupted) bridgeRounds.current.delete(room);
         if (!interrupted && !controller.signal.aborted && !interruptsRef.current[convId] && reply.content.trim()) opts?.onPeerReply?.(reply);
       } catch (e: unknown) {
         const msg = typeof e === "string" ? e : (e as Error)?.message ?? String(e);
         if (!controller.signal.aborted && !interruptsRef.current[convId]) {
           setConvError(convId, humanizeError(msg));
+          if (room) bridgeRounds.current.delete(room);
           if (!opts?.onPeerReply) markFailed(convId, humanizeError(msg));
           else updateConversation(convId, (c) => ({ ...c, messages: c.messages.filter((m, i) => i !== c.messages.length - 1 || !!m.content) }));
         }
@@ -1843,6 +1852,37 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
     void send({ ...next, title: ready.bridge ? ready.title : undefined, targetConvId: ready.id });
   }, [streamingIds, conversations, settings]);
 
+  useEffect(() => {
+    let cancelled = false;
+    for (const [room, round] of bridgeRounds.current) {
+      const members = conversations.filter(c => c.bridge?.room === room);
+      if (members.some(c => streamingIds.includes(c.id) || abortsRef.current[c.id])) continue;
+      const pair = bridgePair(members, settings, room);
+      if (!pair || round.resumed.size >= 2) {
+        bridgeRounds.current.delete(room);
+        continue;
+      }
+      void invoke<[number | null, number | null]>("bridge_unread", { room, since: round.since }).then(unread => {
+        if (cancelled || bridgeRounds.current.get(room) !== round) return;
+        const current = bridgePair(convsRef.current, settings, room);
+        const next = current && bridgeFollowUp(current, round, unread);
+        if (!next) {
+          bridgeRounds.current.delete(room);
+          return;
+        }
+        if (members.some(c => abortsRef.current[c.id])) return;
+        round.resumed.add(next.targetConvId);
+        void sendRef.current(next);
+      }).catch(() => {
+        if (!cancelled) {
+          bridgeRounds.current.delete(room);
+          setConvInfo(pair.lead.id, "Could not check for a late bridge reply.");
+        }
+      });
+    }
+    return () => { cancelled = true; };
+  }, [streamingIds, settings]);
+
   const resumeAt = (convId: string, at: number) => {
     setScheduled((prev) => [...prev, { id: newId(), convId, text: "Continue from where you stopped.", at }].sort((a, b) => a.at - b.at));
     setConvError(convId, null);
@@ -1977,7 +2017,7 @@ Work on pull request ${pr.repo}#${pr.number} (branch \`${pr.branch}\`, ${pr.url}
   const conversationMarkdown = (c: Conversation) =>
     `# ${c.title}\n\n` +
     c.messages
-      .filter((m) => m.role === "user" || m.role === "assistant")
+      .filter((m) => !m.hidden && (m.role === "user" || m.role === "assistant"))
       .map((m) => `**${m.role === "user" ? "You" : "Alter"}:**\n\n${m.content}`)
       .join("\n\n---\n\n");
 
