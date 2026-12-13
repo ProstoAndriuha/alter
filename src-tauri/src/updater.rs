@@ -71,13 +71,13 @@ fn stage_update(built: &std::path::Path) -> std::io::Result<PathBuf> {
     if pending.exists() {
         std::fs::remove_dir_all(&pending)?;
     }
-    std::fs::rename(built, &pending)?;
     let _ = std::process::Command::new(
         "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
     )
     .arg("-u")
     .arg(built)
     .status();
+    std::fs::rename(built, &pending)?;
     Ok(pending)
 }
 
