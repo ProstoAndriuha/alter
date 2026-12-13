@@ -3,14 +3,53 @@ name: Build
 on:
   push:
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  verification:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      verified: ${{ steps.lookup.outputs.verified }}
+    steps:
+      - name: Check the master run for this commit
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?event=push&branch=master&head_sha=$GITHUB_SHA&per_page=1"
+          for attempt in {1..40}; do
+            run=$(gh api "$endpoint" --jq '.workflow_runs[0] | [.head_sha, .status, .conclusion] | @tsv') || break
+            read -r sha status conclusion <<< "$run"
+            if [[ "$sha" != "$GITHUB_SHA" ]]; then
+              if (( attempt == 1 )); then sleep 5; continue; fi
+              break
+            fi
+            if [[ "$status" == completed ]]; then
+              if [[ "$conclusion" == success ]]; then
+                echo "verified=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              break
+            fi
+            sleep 15
+          done
+          echo "No successful master checks for $GITHUB_SHA. Running checks before packaging."
+
+  checks:
+    needs: verification
+    if: needs.verification.outputs.verified != 'true'
+    uses: ./.github/workflows/checks.yml
+
   build:
+    needs: [verification, checks]
+    if: >-
+      !cancelled() && needs.verification.result == 'success' &&
+      (needs.verification.outputs.verified == 'true' || needs.checks.result == 'success')
     strategy:
       fail-fast: false
       matrix:
@@ -45,9 +84,11 @@ jobs:
           workspaces: src-tauri -> target
 
       - run: npm ci
-      - run: node --test scripts/stream.test.mjs scripts/continuation.test.mjs scripts/routine-state.test.mjs scripts/peer-messages.test.mjs scripts/navigation.test.mjs extension/tests/access.test.mjs
-
-      - run: npm run tauri build -- --bundles ${{ matrix.bundles }}
+      - name: Package the verified commit
+        shell: bash
+        run: |
+          echo '{"build":{"beforeBuildCommand":"npx vite build"}}' > packaging.json
+          npm run tauri build -- --config packaging.json --bundles "${{ matrix.bundles }}"
 
       - name: Check two-way session messaging
         if: matrix.os == 'macos-latest'
@@ -77,7 +118,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:

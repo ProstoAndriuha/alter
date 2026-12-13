@@ -134,7 +134,9 @@ The same code builds for Linux and Windows. These are off there, on purpose:
 
 The app data folder is `~/.local/share/com.ejaaz.alter` on Linux and `%APPDATA%\com.ejaaz.alter` on Windows (`data_dir` in `lib.rs`). On Windows, every tracked process is put in a job object that dies with Alter (`children_windows.rs`). `run_command` uses `bash` on Linux and PowerShell on Windows.
 
-`.github/workflows/release.yml` builds separate Apple Silicon and Intel macOS `.dmg` files, the Linux `.AppImage` and `.deb`, and the Windows `.msi` and `.exe` on every pull request, and on a `v*` tag or a manual run it creates a draft only after all four builds pass and all six versioned installers have been verified. Windows builds are unsigned, so SmartScreen warns on first start.
+On pull requests and pushes to `master`, `.github/workflows/checks.yml` runs the Node tests, TypeScript and Vite build, and locked Rust check on Linux. Pull requests do not package installers.
+
+A `v*` tag or manual run starts `.github/workflows/release.yml`. It reuses successful Checks from a push to `master` only for the exact release commit. For a simultaneous push and tag it waits up to ten minutes for Checks. If that result is unavailable or unsuccessful, the release runs Checks once before packaging. Each runner rebuilds the frontend assets with Vite and compiles the native app. The macOS messaging test and Windows startup check still run. A draft requires all four builds and all six versioned installers (Apple Silicon and Intel macOS DMGs, Linux AppImage and deb, Windows MSI and exe). Windows builds are unsigned, so SmartScreen warns on first start.
 
 ## Shipping
 
