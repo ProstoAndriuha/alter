@@ -55,7 +55,7 @@ function Task({ task }: { task: AgentRun }) {
 export default function TasksPanel({ tasks, onClose }: { tasks: AgentRun[]; onClose: () => void }) {
   const { width, startDrag } = useSideWidth("alter.tasksWidth", 312, 240, 480);
   return (
-    <aside id="background-tasks" aria-label="Background tasks" className="relative flex shrink-0 flex-col border-l border-[var(--bd-soft)] bg-[var(--bg)]" style={{ width, maxWidth: "40%" }}>
+    <aside id="background-tasks" aria-label="Background tasks" className="relative flex shrink-0 flex-col border-l border-[var(--bd-soft)] bg-[var(--bg)]" style={{ width, maxWidth: "50%" }}>
       <div onPointerDown={startDrag} title="Drag to resize" className="absolute left-0 top-0 z-10 h-full w-1.5 -translate-x-1/2 cursor-col-resize" />
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--bd-soft)] pl-4 pr-2" data-tauri-drag-region>
         <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--txt)]">Background tasks</h2>
