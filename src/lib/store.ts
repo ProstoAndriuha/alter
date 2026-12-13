@@ -386,8 +386,6 @@ export const storage = {
           ? { ...c, name: "Codex", model: c.model || "codex" }
           : c
     );
-    if (s.frappeTools === undefined)
-      s.frappeTools = !!(s.frappeSite?.trim() || Object.values(s.reproBenches ?? {}).some((v) => v?.trim()));
     return s;
   },
   saveSettings: (s: Settings) => save("alter.settings", s),
