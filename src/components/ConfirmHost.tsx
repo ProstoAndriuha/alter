@@ -4,6 +4,7 @@ import { ConfirmOptions, registerConfirm, resolveConfirm } from "../lib/confirm"
 export default function ConfirmHost() {
   const [message, setMessage] = useState<string | null>(null);
   const [opts, setOpts] = useState<ConfirmOptions>({});
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const okRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -21,7 +22,7 @@ export default function ConfirmHost() {
       if (e.key !== "Escape" && e.key !== "Enter") return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      close(e.key === "Enter");
+      close(e.key === "Enter" && document.activeElement !== cancelRef.current);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -46,6 +47,7 @@ export default function ConfirmHost() {
         <p className="max-h-[60vh] overflow-y-auto text-sm leading-relaxed text-[var(--txt)] whitespace-pre-wrap [overflow-wrap:anywhere]">{message}</p>
         <div className="mt-5 flex justify-end gap-2">
           <button
+            ref={cancelRef}
             onClick={() => close(false)}
             className="rounded-lg px-4 py-2 text-sm text-[var(--txt-dim)] hover:text-[var(--txt)] hover:bg-[var(--panel)] transition-colors"
           >
