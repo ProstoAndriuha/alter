@@ -1,6 +1,18 @@
 import { RefObject, useLayoutEffect, useRef, useState } from "react";
 import { IconArrowUp, IconClose, IconSearch } from "./Icons";
 
+function messageText(el: HTMLElement): string {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node.parentElement?.closest("button") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  let text = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    text += node.nodeValue ?? "";
+  }
+  return text;
+}
+
 export default function FindInChat({ container, onClose }: {
   container: RefObject<HTMLDivElement>;
   onClose: () => void;
@@ -18,7 +30,7 @@ export default function FindInChat({ container, onClose }: {
     const term = query.toLowerCase().trim();
     const find = () => {
       matches.current = term ? Array.from(root.querySelectorAll<HTMLElement>("[data-chat-message]"))
-        .filter((el) => el.textContent?.toLowerCase().includes(term)) : [];
+        .filter((el) => messageText(el).toLowerCase().includes(term)) : [];
       setCount(matches.current.length);
       setIndex((i) => Math.min(i, Math.max(0, matches.current.length - 1)));
     };
