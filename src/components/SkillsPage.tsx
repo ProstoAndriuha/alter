@@ -197,19 +197,19 @@ export default function SkillsPage({ active, skills, onChange, onBack, embedded 
         <SettingsHeading>{editing === "new" ? "New skill" : "Edit skill"}</SettingsHeading>
       </div>
       <div>
-        <label className="text-[0.8125rem] text-[var(--txt-dim)]">Name</label>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Commit messages" className={`${input} mt-1`} />
+        <label htmlFor="skill-name" className="text-[0.8125rem] text-[var(--txt-dim)]">Name</label>
+        <input id="skill-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Commit messages" className={`${input} mt-1`} />
         {duplicate && <p role="alert" className="mt-1 text-xs text-red-400">A skill with this name already exists. Choose a different name.</p>}
       </div>
       <div>
-        <label className="text-[0.8125rem] text-[var(--txt-dim)]">
+        <label htmlFor="skill-description" className="text-[0.8125rem] text-[var(--txt-dim)]">
           Description <span className="text-[var(--txt-dim)]">(when to use it)</span>
         </label>
-        <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="One line, used to decide when this skill applies" className={`${input} mt-1`} />
+        <input id="skill-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="One line, used to decide when this skill applies" className={`${input} mt-1`} />
       </div>
       <div>
-        <label className="text-[0.8125rem] text-[var(--txt-dim)]">Instructions</label>
-        <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="Full instructions Alter should follow when this skill is used…" rows={14} className={`${input} mt-1 resize-none font-mono`} />
+        <label htmlFor="skill-instructions" className="text-[0.8125rem] text-[var(--txt-dim)]">Instructions</label>
+        <textarea id="skill-instructions" value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="Full instructions Alter should follow when this skill is used…" rows={14} className={`${input} mt-1 resize-none font-mono`} />
       </div>
       <div className="flex items-center justify-end gap-2">
         <button onClick={() => setEditing(null)} className={cancelAction}>
